@@ -1,0 +1,19 @@
+# Entorno virtual y caché de Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Variables de entorno y secretos
+.env
+.env.*
+
+# Evidencias subidas en tiempo de ejecución (si no quieres subir binarios de pruebas)
+uploads_evidencias/
+
+# Logs o archivos temporales del sistema
+*.log
+.DS_Store
+Thumbs.db

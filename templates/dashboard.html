@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <title>CIROP - CSIRT Académico UNAD</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+
+<body>
+    <nav class="navbar navbar-dark navbar-custom mb-4 py-3">
+        <div class="container">
+            <span class="navbar-brand mb-0 h1 fw-bold">CIROP — Gestión de Incidentes CSIRT UNAD</span>
+            <div class="d-flex align-items-center gap-3">
+                <span class="text-white small">Nivel de Madurez TRL 5 | {{ current_user.username }}</span>
+                <a href="{{ url_for('logout') }}" class="btn btn-sm btn-outline-light">Salir</a>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        {% for category, message in messages %}
+        <div class="alert alert-{{ 'danger' if category == 'danger' else ('warning' if category == 'warning' else 'success') }} alert-dismissible fade show"
+            role="alert">
+            {{ message }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Cerrar"></button>
+        </div>
+        {% endfor %}
+        {% endif %}
+        {% endwith %}
+
+        <!-- Tarjetas de Métricas MTTD y MTTR -->
+        <div class="row mb-4 g-3">
+            <div class="col-md-3">
+                <div class="card card-metric-black shadow-sm h-100">
+                    <div class="card-body">
+                        <h6 class="card-title text-uppercase small opacity-75">Total Incidentes</h6>
+                        <h2 class="fw-bold mb-0">{{ total_count }}</h2>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="card card-metric-white shadow-sm h-100">
+                    <div class="card-body">
+                        <h6 class="card-title text-uppercase small fw-bold" style="color: #203A6E;">Incidentes Cerrados
+                        </h6>
+                        <h2 class="fw-bold mb-0">{{ closed_count }}</h2>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="card card-metric-blue shadow-sm h-100">
+                    <div class="card-body">
+                        <h6 class="card-title text-uppercase small opacity-75">MTTD Promedio (O2 CIROP)</h6>
+                        <h2 class="fw-bold mb-0">{{ avg_mttd }} min</h2>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="card card-metric-blue shadow-sm h-100">
+                    <div class="card-body">
+                        <h6 class="card-title text-uppercase small opacity-75">MTTR Promedio (O2 CIROP)</h6>
+                        <h2 class="fw-bold mb-0">{{ avg_mttr }} min</h2>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Formulario de Registro Manual -->
+        <div class="card card-section mb-4 shadow-sm">
+            <div class="card-header card-section-header py-2">Reportar Nuevo Evento / Incidente de Seguridad</div>
+            <div class="card-body">
+                <form action="{{ url_for('create_incident') }}" method="POST" class="row g-3">
+                    <div class="col-md-3">
+                        <input type="text" name="title" class="form-control border-dark"
+                            placeholder="Descripción breve del incidente" required>
+                    </div>
+                    <div class="col-md-3">
+                        <select name="category" class="form-select border-dark" required>
+                            <option value="Phishing">Phishing Institucional</option>
+                            <option value="Malware">Malware / Ransomware</option>
+                            <option value="Vulnerabilidad Web">Vulnerabilidad Web (SQLi/XSS)</option>
+                            <option value="Suplantación de Identidad">Suplantación de Identidad</option>
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <input type="text" name="affected_asset" class="form-control border-dark"
+                            placeholder="Activo (Ej: Campus Moodle, Correo)" required>
+                    </div>
+                    <div class="col-md-3">
+                        <input type="text" name="source_ip" class="form-control border-dark"
+                            placeholder="IP Origen (opcional)">
+                    </div>
+                    <div class="col-md-10">
+                        <input type="text" name="description" class="form-control border-dark"
+                            placeholder="Detalle técnico o contexto del evento" required>
+                    </div>
+                    <div class="col-md-2">
+                        <button type="submit" class="btn btn-brand w-100">Registrar</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Tabla de Incidentes -->
+        <div class="card card-section shadow-sm mb-5">
+            <div class="card-header card-section-header py-2">Consola de Incidentes Activos e Históricos</div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead class="table-header-custom">
+                            <tr>
+                                <th class="ps-3">ID</th>
+                                <th>Incidente</th>
+                                <th>Categoría</th>
+                                <th>Activo</th>
+                                <th>Severidad</th>
+                                <th>Límite SLA</th>
+                                <th>Estado</th>
+                                <th class="text-end pe-3">Acciones</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for inc in incidents %}
+                            <tr>
+                                <td class="ps-3 fw-bold">#{{ inc.id }}</td>
+                                <td>
+                                    <div class="fw-semibold">{{ inc.title }}</div>
+                                    <small class="text-muted">{{ inc.code }}</small>
+                                </td>
+                                <td>{{ inc.category }}</td>
+                                <td>{{ inc.affected_asset }}</td>
+                                <td>
+                                    <span
+                                        class="badge {% if 'P1' in inc.severity %}badge-black{% elif 'P2' in inc.severity %}badge-brand{% else %}badge-outline-brand{% endif %}">
+                                        {{ inc.severity }}
+                                    </span>
+                                </td>
+                                <td>{{ inc.sla_deadline.strftime('%H:%M:%S') if inc.sla_deadline else '—' }}</td>
+                                <td>
+                                    <span
+                                        class="badge {% if inc.status == 'Cerrado' %}badge-black{% else %}badge-brand{% endif %}">
+                                        {{ inc.status }}
+                                    </span>
+                                </td>
+                                <td class="text-end pe-3">
+                                    <button type="button" class="btn btn-sm btn-outline-black me-1"
+                                        data-bs-toggle="modal" data-bs-target="#manageModal{{ inc.id }}">
+                                        Gestionar / SOP
+                                    </button>
+                                </td>
+                            </tr>
+
+                            <!-- Modal de Gestión SOP, Estado y Evidencias por Incidente -->
+                            <div class="modal fade" id="manageModal{{ inc.id }}" tabindex="-1" aria-hidden="true">
+                                <div class="modal-dialog modal-lg">
+                                    <div class="modal-content border-dark">
+                                        <div class="modal-header text-white" style="background-color: #203A6E;">
+                                            <h5 class="modal-title">Gestionar Incidente #{{ inc.id }} ({{ inc.code }})
+                                            </h5>
+                                            <button type="button" class="btn-close btn-close-white"
+                                                data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                                        </div>
+                                        <div class="modal-body">
+                                            <p class="small text-muted mb-3">{{ inc.description }}</p>
+
+                                            <form action="{{ url_for('update_incident', incident_id=inc.id) }}"
+                                                method="POST">
+                                                <div class="mb-3">
+                                                    <label class="form-label fw-bold">Estado del Caso</label>
+                                                    <select name="status" class="form-select border-dark" required>
+                                                        {% for st in ['Abierto', 'En Atención', 'Contenido', 'Cerrado']
+                                                        %}
+                                                        <option value="{{ st }}" {% if inc.status==st %}selected{% endif
+                                                            %}>{{ st }}</option>
+                                                        {% endfor %}
+                                                    </select>
+                                                </div>
+
+                                                <div class="mb-3">
+                                                    <label class="form-label fw-bold">Playbook SOP (100% requerido para
+                                                        Cerrar)</label>
+                                                    <div class="border rounded p-2 bg-light">
+                                                        {% set steps_list = inc.playbook_steps | from_json %}
+                                                        {% set done_list = inc.playbook_completed | from_json %}
+                                                        {% for step_text in steps_list %}
+                                                        {% set idx = loop.index0 %}
+                                                        <div class="form-check mb-1">
+                                                            <input type="checkbox" class="form-check-input border-dark"
+                                                                id="cb_{{ inc.id }}_{{ idx }}" name="step_{{ idx }}"
+                                                                value="on" {% if done_list | length> idx and
+                                                            done_list[idx] %}checked{% endif %}>
+                                                            <label class="form-check-label small"
+                                                                for="cb_{{ inc.id }}_{{ idx }}">{{ step_text }}</label>
+                                                        </div>
+                                                        {% endfor %}
+                                                    </div>
+                                                </div>
+
+                                                <div class="d-flex justify-content-end gap-2 mb-4">
+                                                    <button type="button" class="btn btn-outline-black"
+                                                        data-bs-dismiss="modal">Cancelar</button>
+                                                    <button type="submit" class="btn btn-brand">Guardar Estado /
+                                                        Playbook</button>
+                                                </div>
+                                            </form>
+
+                                            <hr>
+                                            <h6 class="fw-bold">Custodia de Evidencia Forense (SHA-256 / UUID)</h6>
+                                            <form action="{{ url_for('upload_evidence', incident_id=inc.id) }}"
+                                                method="POST" enctype="multipart/form-data"
+                                                class="row g-2 align-items-center mb-2">
+                                                <div class="col-md-8">
+                                                    <input type="file" name="file"
+                                                        class="form-control form-control-sm border-dark" required>
+                                                </div>
+                                                <div class="col-md-4">
+                                                    <button type="submit"
+                                                        class="btn btn-sm btn-outline-brand w-100">Adjuntar
+                                                        Evidencia</button>
+                                                </div>
+                                            </form>
+
+                                            {% if inc.evidences %}
+                                            <ul class="list-group list-group-flush small">
+                                                {% for ev in inc.evidences %}
+                                                <li
+                                                    class="list-group-item px-0 d-flex justify-content-between align-items-center">
+                                                    <span>
+                                                        <a
+                                                            href="{{ url_for('download_evidence', evidence_uuid=ev.evidence_uuid) }}">{{
+                                                            ev.original_filename }}</a>
+                                                        <code class="ms-2">{{ ev.sha256_hash[:12] }}...</code>
+                                                    </span>
+                                                    <span class="text-muted">{{ ev.uploaded_by }}</span>
+                                                </li>
+                                                {% endfor %}
+                                            </ul>
+                                            {% endif %}
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            document.querySelectorAll('.js-playbook').forEach(function (box) {
+                box.innerHTML = '';
+                let steps = [];
+                let completed = [];
+                try {
+                    steps = JSON.parse(box.dataset.steps || '[]');
+                    completed = JSON.parse(box.dataset.completed || '[]');
+                } catch (e) {
+                    console.error('Error parseando playbook:', e);
+                }
+
+                const incId = box.dataset.incId || Math.random().toString(36).slice(2);
+                steps.forEach(function (stepText, idx) {
+                    const div = document.createElement('div');
+                    div.className = 'form-check mb-1';
+
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.className = 'form-check-input border-dark';
+                    cb.id = `cb_${incId}_${idx}`;
+                    cb.name = `step_${idx}`;
+                    cb.value = 'on';
+                    cb.checked = Boolean(completed[idx]);
+
+                    const lbl = document.createElement('label');
+                    lbl.className = 'form-check-label small';
+                    lbl.htmlFor = cb.id;
+                    lbl.textContent = stepText;
+
+                    div.appendChild(cb);
+                    div.appendChild(lbl);
+                    box.appendChild(div);
+                });
+            });
+        });
+    </script>
+</body>
+
+</html>
