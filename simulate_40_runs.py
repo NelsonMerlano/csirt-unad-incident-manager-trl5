@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from app import app, db, Incident, Evidence, AuditLog, ALLOWED_CATEGORIES
 
 
-def run_40_experiments(output_csv="resultados_40_ejecuciones.csv"):
+def run_40_experiments(output_csv="evidencias/resultados_40_ejecuciones.csv"):
     with app.app_context():
         db.create_all()
 
@@ -102,4 +102,4 @@ def run_40_experiments(output_csv="resultados_40_ejecuciones.csv"):
 
 
 if __name__ == "__main__":
-    run_40_experiments()
+    run_40_experiments("evidencias/resultados_40_ejecuciones.csv")
