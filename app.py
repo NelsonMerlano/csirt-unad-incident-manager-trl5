@@ -2,7 +2,9 @@ import os
 import uuid
 import hashlib
 import json
+import hmac
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, send_from_directory, abort
 from flask_sqlalchemy import SQLAlchemy
@@ -26,6 +28,9 @@ app.config['SQLALCHEMY_DATABASE_URI'] = database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['UPLOAD_FOLDER'] = os.environ.get('UPLOAD_FOLDER', 'uploads_evidencias')
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # Límite 16 MB por archivo
+
+# Zona horaria con la que se interpretan las fechas capturadas en el formulario (datetime-local no trae zona)
+APP_TZ = ZoneInfo(os.environ.get('APP_TIMEZONE', 'America/Bogota'))
 
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
@@ -91,6 +96,29 @@ ALLOWED_CATEGORIES = {
         ]
     }
 }
+
+ALLOWED_CATEGORIES['Reconocimiento / Fuerza Bruta'] = {
+    'severity': 'Bajo (P4)',
+    'sla_resp_min': 480,
+    'sla_cont_min': 1440,
+    'playbook': [
+        "1. Correlacionar en firewall/SIEM las IPs origen de escaneos o intentos fallidos de autenticación.",
+        "2. Verificar que ningún intento haya resultado en autenticación exitosa (revisar logs de acceso).",
+        "3. Aplicar bloqueo temporal o limitación de tasa (rate limiting) a las IPs origen.",
+        "4. Documentar indicadores (IP, puertos, cuentas objetivo) y ajustar reglas de detección."
+    ]
+}
+
+# Matriz de severidad del documento maestro: 4 niveles con SLA de respuesta y contención (minutos)
+SEVERITY_LEVELS = {
+    'Crítico (P1)': {'sla_resp_min': 15, 'sla_cont_min': 120},
+    'Alto (P2)': {'sla_resp_min': 30, 'sla_cont_min': 240},
+    'Medio (P3)': {'sla_resp_min': 120, 'sla_cont_min': 720},
+    'Bajo (P4)': {'sla_resp_min': 480, 'sla_cont_min': 1440},
+}
+for _cat, _cfg in ALLOWED_CATEGORIES.items():
+    _lvl = SEVERITY_LEVELS[_cfg['severity']]  # falla al iniciar si una categoría usa un nivel no definido
+    assert (_cfg['sla_resp_min'], _cfg['sla_cont_min']) == (_lvl['sla_resp_min'], _lvl['sla_cont_min']), _cat
 
 ALLOWED_STATUSES = {'Abierto', 'En Atención', 'Contenido', 'Cerrado'}
 ALLOWED_EXTENSIONS = {'txt', 'pdf', 'png', 'jpg', 'jpeg', 'log', 'csv', 'json', 'eml', 'pcap', 'zip'}
@@ -267,16 +295,18 @@ def create_incident():
         return redirect(url_for('dashboard'))
 
     now_utc = datetime.now(timezone.utc)
+    # La fecha de ocurrencia es obligatoria: sin ella el MTTD no es una medición válida
+    if not occurred_at_str:
+        flash("Error de validación: La fecha y hora de ocurrencia es obligatoria para calcular el MTTD.", "danger")
+        return redirect(url_for('dashboard'))
     try:
-        if occurred_at_str:
-            occurred_at = datetime.fromisoformat(occurred_at_str)
-            if occurred_at.tzinfo is None:
-                occurred_at = occurred_at.replace(tzinfo=timezone.utc)
-            if occurred_at > now_utc:
-                flash("Error de validación: La fecha de ocurrencia no puede ser futura.", "danger")
-                return redirect(url_for('dashboard'))
-        else:
-            occurred_at = now_utc - timedelta(minutes=2)
+        occurred_at = datetime.fromisoformat(occurred_at_str)
+        if occurred_at.tzinfo is None:
+            occurred_at = occurred_at.replace(tzinfo=APP_TZ)
+        occurred_at = occurred_at.astimezone(timezone.utc)
+        if occurred_at > now_utc:
+            flash("Error de validación: La fecha de ocurrencia no puede ser futura.", "danger")
+            return redirect(url_for('dashboard'))
     except ValueError:
         flash("Formato de fecha de ocurrencia inválido (use ISO-8601).", "danger")
         return redirect(url_for('dashboard'))
@@ -425,8 +455,9 @@ def download_evidence(evidence_uuid):
 @app.route('/api/webhook/alert', methods=['POST'])
 def webhook_alert():
     api_token = request.headers.get('X-CIROP-TOKEN', '')
-    expected_token = os.environ.get('SECRET_KEY', '')
-    if not api_token or api_token != expected_token:
+    # Token de integración independiente de SECRET_KEY (que firma las sesiones de Flask)
+    expected_token = os.environ.get('CIROP_API_TOKEN', '')
+    if not expected_token or not api_token or not hmac.compare_digest(api_token, expected_token):
         return jsonify({"error": "No autorizado. Token inválido."}), 401
 
     data = request.get_json(silent=True) or {}
@@ -442,11 +473,24 @@ def webhook_alert():
 
     if category not in ALLOWED_CATEGORIES or not title or not affected_asset:
         return jsonify({"error": "Payload inválido o categoría no reconocida."}), 400
+    if not occurred_at_str:
+        return jsonify({"error": "El campo occurred_at (ISO-8601) es obligatorio para calcular el MTTD."}), 400
+    if env_mode not in {'O1_MANUAL', 'O2_CIROP'}:
+        return jsonify({"error": "environment_mode debe ser O1_MANUAL u O2_CIROP."}), 400
+
+    def _parse(ts):
+        dt = datetime.fromisoformat(ts)
+        return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
 
     now_utc = datetime.now(timezone.utc)
-    occurred_at = datetime.fromisoformat(occurred_at_str) if occurred_at_str else (now_utc - timedelta(minutes=1.5))
-    detected_at = datetime.fromisoformat(detected_at_str) if detected_at_str else now_utc
-    closed_at = datetime.fromisoformat(closed_at_str) if closed_at_str else None
+    try:
+        occurred_at = _parse(occurred_at_str)
+        detected_at = _parse(detected_at_str) if detected_at_str else now_utc
+        closed_at = _parse(closed_at_str) if closed_at_str else None
+    except ValueError:
+        return jsonify({"error": "Formato de fecha inválido (use ISO-8601)."}), 400
+    if occurred_at > detected_at or (closed_at and closed_at < detected_at):
+        return jsonify({"error": "Secuencia temporal inválida: occurred_at <= detected_at <= closed_at."}), 400
 
     cat_cfg = ALLOWED_CATEGORIES[category]
     steps = cat_cfg['playbook']
@@ -488,8 +532,10 @@ def init_database():
     with app.app_context():
         db.create_all()
         admin_user = os.environ.get('ADMIN_USERNAME', 'analista_csirt')
-        admin_pass = os.environ.get('ADMIN_PASSWORD', 'CsirtUnad2026*Secure')
+        admin_pass = os.environ.get('ADMIN_PASSWORD')
         if not User.query.filter_by(username=admin_user).first():
+            if not admin_pass:
+                raise RuntimeError("Defina ADMIN_PASSWORD en .env para crear el usuario inicial (no hay contraseña por defecto).")
             u = User(username=admin_user, role='Líder CSIRT')
             u.set_password(admin_pass)
             db.session.add(u)
